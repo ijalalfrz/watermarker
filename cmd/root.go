@@ -14,6 +14,10 @@ var rootCmd = &cobra.Command{
 	Long: `Watermarker is a CLI tool written in Go that allows you to "watermark" images.
 It does so by overlaying an image as a "watermark" over another image.
 You can specify the opacity of the overlay image to have a stronger or softer "watermark".`,
+	Run: func(cmd *cobra.Command, args []string) {
+		// Launch TUI by default
+		tuiCmd.Run(cmd, args)
+	},
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.

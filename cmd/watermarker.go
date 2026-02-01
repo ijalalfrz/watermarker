@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"io/ioutil"
 	"os"
 
@@ -18,7 +19,7 @@ type FileImage struct {
 }
 
 // WatermarkImage overlays `watermarkFile` on top of `originalFile` with the specified `opacity` and saves
-// the resulting image to `outputFile`.
+// the resulting image to `outputFile`. The watermark is resized to 1/15 of the original size and tiled diagonally.
 func WatermarkImage(originalFile, watermarkFile, outputFile string, opacity float64) error {
 	// Open original image.
 	src, err := imaging.Open(originalFile)
@@ -31,8 +32,38 @@ func WatermarkImage(originalFile, watermarkFile, outputFile string, opacity floa
 	if err != nil {
 		return errors.Wrap(err, "failed to open watermark image")
 	}
-	// Overlay the watermark image on the original image with the specified opacity
-	marked := imaging.OverlayCenter(src, watermark, opacity)
+
+	// Get original dimensions
+	srcBounds := src.Bounds()
+	srcWidth := srcBounds.Dx()
+	srcHeight := srcBounds.Dy()
+
+	// Resize watermark to 1/15 of the original size
+	wmWidth := srcWidth / 15
+	wmHeight := srcHeight / 15
+	if wmWidth < 1 {
+		wmWidth = 1
+	}
+	if wmHeight < 1 {
+		wmHeight = 1
+	}
+	resizedWM := imaging.Resize(watermark, wmWidth, wmHeight, imaging.Lanczos)
+
+	// Create a new image for the tiled watermark
+	tiledWM := imaging.New(srcWidth, srcHeight, color.RGBA{0, 0, 0, 0}) // transparent
+
+	// Tile the resized watermark diagonally
+	for y := 0; y < srcHeight; y += wmHeight {
+		for x := 0; x < srcWidth; x += wmWidth {
+			// Offset for diagonal effect
+			offsetX := x + (y / wmHeight) * (wmWidth / 2) % wmWidth
+			offsetY := y
+			tiledWM = imaging.Paste(tiledWM, resizedWM, image.Pt(offsetX, offsetY))
+		}
+	}
+
+	// Overlay the tiled watermark on the original image with the specified opacity
+	marked := imaging.Overlay(src, tiledWM, image.Pt(0, 0), opacity)
 
 	// Save the watermarked image
 	err = imaging.Save(marked, outputFile)
