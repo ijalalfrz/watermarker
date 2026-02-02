@@ -39,6 +39,8 @@ const (
 	stateMenu state = iota
 	stateSingleInput
 	stateBulkInput
+	stateSinglePDFInput
+	stateBulkPDFInput
 	stateFilePicker
 	stateTextInput
 )
@@ -61,6 +63,8 @@ func initialModel() model {
 	items := []list.Item{
 		item{title: "Watermark Single Image", desc: ""},
 		item{title: "Watermark Bulk Images", desc: ""},
+		item{title: "Watermark Single PDF", desc: ""},
+		item{title: "Watermark Bulk PDFs", desc: ""},
 		item{title: "Exit", desc: ""},
 	}
 
@@ -110,11 +114,11 @@ func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 	var fn func(string) string
 	if index == m.Index() {
 		fn = func(s string) string {
-			return lipgloss.NewStyle().PaddingLeft(2).Foreground(lipgloss.Color("170")).Render("> " + s)
+			return lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Bold(true).Render("➤ " + s)
 		}
 	} else {
 		fn = func(s string) string {
-			return lipgloss.NewStyle().PaddingLeft(4).Render(s)
+			return lipgloss.NewStyle().PaddingLeft(2).Render(s)
 		}
 	}
 
@@ -151,6 +155,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = ""
 				m.updateFormItems()
 				return m, nil
+			case "Watermark Single PDF":
+				m.state = stateSinglePDFInput
+				m.status = ""
+				m.updateFormItems()
+				return m, nil
+			case "Watermark Bulk PDFs":
+				m.state = stateBulkPDFInput
+				m.status = ""
+				m.updateFormItems()
+				return m, nil
 			case "Exit":
 				return m, tea.Quit
 			}
@@ -159,7 +173,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.list, cmd = m.list.Update(msg)
 			return m, cmd
 		}
-	case stateSingleInput, stateBulkInput:
+	case stateSingleInput, stateBulkInput, stateSinglePDFInput, stateBulkPDFInput:
 		var cmd tea.Cmd
 		m.formList, cmd = m.formList.Update(msg)
 		if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "enter" {
@@ -168,25 +182,33 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				selected := selectedItem.(item).title
 				key := strings.Split(selected, ": ")[0]
 				switch key {
-				case "Original image file":
-					m.currentField = "original"
+				case "Original image file", "Original PDF file":
+					if key == "Original image file" {
+						m.currentField = "original"
+					} else {
+						m.currentField = "originalpdf"
+					}
+					m.prevState = m.state
 					m.allowDir = false
 					m.loadBrowsingItems()
 					m.state = stateFilePicker
 					return m, nil
 				case "Watermark image file":
+					m.prevState = m.state
 					m.currentField = "watermark"
 					m.allowDir = false
 					m.loadBrowsingItems()
 					m.state = stateFilePicker
 					return m, nil
 				case "Source folder":
+					m.prevState = m.state
 					m.currentField = "source"
 					m.allowDir = true
 					m.loadBrowsingItems()
 					m.state = stateFilePicker
 					return m, nil
 				case "Output file", "Output folder":
+					m.prevState = m.state
 					m.currentField = "output"
 					m.textInput.Placeholder = "Enter path"
 					m.textInput.SetValue(m.values[m.currentField])
@@ -228,7 +250,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.updateFormItems()
 							return m, tea.Quit
 						}
-					} else {
+					} else if m.state == stateSinglePDFInput {
+						orig := m.values["originalpdf"]
+						wm := m.values["watermark"]
+						out := m.values["output"]
+						if orig == "" || wm == "" {
+							m.status = "Error: Please set original PDF and watermark image"
+							m.updateFormItems()
+							return m, nil
+						}
+						if out == "" {
+							out = strings.TrimSuffix(orig, filepath.Ext(orig)) + "_watermarked" + filepath.Ext(orig)
+						}
+						opacity := parseOpacity(m.values["opacity"])
+						m.status = fmt.Sprintf("Processing: PDF='%s', WM='%s', OUT='%s', OPACITY=%.2f", orig, wm, out, opacity)
+						m.updateFormItems()
+						if err := WatermarkPDF(orig, wm, out, opacity); err != nil {
+							m.status = "Error: " + err.Error()
+							m.updateFormItems()
+							return m, nil
+						} else {
+							m.status = "Success! Created: " + out
+							m.updateFormItems()
+							return m, tea.Quit
+						}
+					} else if m.state == stateBulkInput {
 						src := m.values["source"]
 						wm := m.values["watermark"]
 						out := m.values["output"]
@@ -250,6 +296,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.updateFormItems()
 							return m, tea.Quit
 						}
+					} else if m.state == stateBulkPDFInput {
+						src := m.values["source"]
+						wm := m.values["watermark"]
+						out := m.values["output"]
+						if src == "" || wm == "" {
+							m.status = "Error: Please set source folder and watermark image"
+							m.updateFormItems()
+							return m, nil
+						}
+						if out == "" {
+							out = src + "_watermarked"
+						}
+						opacity := parseOpacity(m.values["opacity"])
+						if err := BulkWatermarkPDF(src, wm, out, opacity); err != nil {
+							m.status = "Error: " + err.Error()
+							m.updateFormItems()
+							return m, nil
+						} else {
+							m.status = "Success! Processed PDFs to: " + out
+							m.updateFormItems()
+							return m, tea.Quit
+						}
 					}
 				}
 			}
@@ -258,7 +326,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stateFilePicker:
 		var cmd tea.Cmd
 		m.browsingList, cmd = m.browsingList.Update(msg)
-		if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "enter" {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "tab" && m.allowDir {
+			// select the current directory
+			m.values[m.currentField] = m.currentDir
+			m.state = m.prevState
+			m.updateFormItems()
+			return m, nil
+		} else if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "enter" {
 			selectedItem := m.browsingList.SelectedItem()
 			if selectedItem != nil {
 				selected := selectedItem.(item).title
@@ -275,8 +349,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// file
 					fullPath := filepath.Join(m.currentDir, selected)
 					m.values[m.currentField] = fullPath
-					m.updateFormItems()
 					m.state = m.prevState
+					m.updateFormItems()
 					return m, cmd
 				}
 			}
@@ -288,8 +362,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textInput, cmd = m.textInput.Update(msg)
 		if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "enter" {
 			m.values[m.currentField] = m.textInput.Value()
-			m.updateFormItems()
 			m.state = m.prevState
+			m.updateFormItems()
 			return m, cmd
 		}
 		return m, cmd
@@ -302,15 +376,29 @@ func (m *model) updateFormItems() {
 	title := "Single Image Watermarking"
 	if m.state == stateBulkInput {
 		title = "Bulk Image Watermarking"
+	} else if m.state == stateSinglePDFInput {
+		title = "Single PDF Watermarking"
+	} else if m.state == stateBulkPDFInput {
+		title = "Bulk PDF Watermarking"
 	}
 	if m.status != "" {
-		title += "\n" + m.status
+		status := m.status
+		if strings.HasPrefix(status, "Error") {
+			status = "\x1b[31m" + status + "\x1b[0m"
+		}
+		title += "\n" + status
 	}
 	m.formList.Title = title
 
 	var items []list.Item
-	if m.state == stateSingleInput {
-		orig := m.values["original"]
+	if m.state == stateSingleInput || m.state == stateSinglePDFInput {
+		fieldName := "Original image file"
+		valueKey := "original"
+		if m.state == stateSinglePDFInput {
+			fieldName = "Original PDF file"
+			valueKey = "originalpdf"
+		}
+		orig := m.values[valueKey]
 		if orig == "" {
 			orig = "Not set"
 		}
@@ -327,7 +415,7 @@ func (m *model) updateFormItems() {
 			opacity = "0.25"
 		}
 		items = []list.Item{
-			item{title: "Original image file: " + orig, desc: ""},
+			item{title: fieldName + ": " + orig, desc: ""},
 			item{title: "Watermark image file: " + wm, desc: ""},
 			item{title: "Output file: " + out, desc: ""},
 			item{title: "Opacity: " + opacity, desc: ""},
@@ -359,13 +447,14 @@ func (m *model) updateFormItems() {
 		}
 	}
 	m.formList.SetItems(items)
+	m.formList.Select(0) // Reset selection to first item
 }
 
 func (m model) View() string {
 	switch m.state {
 	case stateMenu:
 		return m.list.View()
-	case stateSingleInput, stateBulkInput:
+	case stateSingleInput, stateBulkInput, stateSinglePDFInput, stateBulkPDFInput:
 		return m.formList.View()
 	case stateFilePicker:
 		return m.browsingList.View()
@@ -394,7 +483,7 @@ func (m *model) loadBrowsingItems() {
 		name := file.Name()
 		if file.IsDir() {
 			dirs = append(dirs, item{title: name + "/", desc: ""})
-		} else if !m.allowDir && m.isImageFile(name) {
+		} else if !m.allowDir && m.isFileAllowed(name) {
 			imgs = append(imgs, item{title: name, desc: ""})
 		} else if m.allowDir {
 			// for dir selection, don't show files
@@ -412,6 +501,20 @@ func (m *model) loadBrowsingItems() {
 func (m model) isImageFile(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".bmp" || ext == ".tiff" || ext == ".webp"
+}
+
+func (m model) isPDFFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".pdf"
+}
+
+func (m model) isFileAllowed(name string) bool {
+	if m.currentField == "watermark" || m.currentField == "original" {
+		return m.isImageFile(name)
+	} else if m.currentField == "originalpdf" {
+		return m.isPDFFile(name)
+	}
+	return false
 }
 
 
